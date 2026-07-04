@@ -1,0 +1,326 @@
+// ============================================================
+// GNOSIS — AI-Powered Visual Learning Platform
+// Database Schema (DBML)
+// ============================================================
+// Tech Stack: PostgreSQL + FastAPI + JWT Auth
+// Storage: JSONB for specs, Object Storage for videos
+// Hierarchy: Course → Module (Chapter) → Submodule (Lesson)
+// ============================================================
+
+// -----------------------------------------------------------
+// ENUMS
+// -----------------------------------------------------------
+
+Enum user_role {
+  admin
+  learner
+  content_creator
+}
+
+Enum content_status {
+  draft
+  published
+  archived
+}
+
+Enum difficulty_level {
+  beginner
+  intermediate
+  advanced
+}
+
+Enum generation_status {
+  queued
+  processing
+  completed
+  failed
+}
+
+Enum pipeline_job_type {
+  full_course
+  single_module
+  single_submodule
+  on_demand
+}
+
+// -----------------------------------------------------------
+// USERS & ONBOARDING
+// -----------------------------------------------------------
+
+Table users {
+  id            uuid        [pk, default: `gen_random_uuid()`, note: 'Primary key']
+  email         varchar(255) [unique, not null]
+  password_hash varchar(255) [not null, note: 'bcrypt or argon2 hash']
+  display_name  varchar(100) [not null]
+  role          user_role    [not null, default: 'learner']
+  is_active     boolean      [not null, default: true]
+  last_login_at timestamptz
+  created_at    timestamptz  [not null, default: `now()`]
+  updated_at    timestamptz  [not null, default: `now()`]
+
+  Note: 'Core user account table. Auth via JWT.'
+}
+
+Table user_profiles {
+  id                 uuid        [pk, default: `gen_random_uuid()`]
+  user_id            uuid        [unique, not null, ref: - users.id]
+  tech_preferences   text[]      [note: 'Array of tech interests, e.g. ["distributed-systems", "databases"]']
+  learning_goals     text        [note: 'Free-text or structured learning goals captured during onboarding']
+  experience_level   difficulty_level [default: 'beginner', note: 'Self-assessed experience level']
+  preferred_topics   text[]      [note: 'Topics the user wants to focus on']
+  onboarding_completed boolean   [not null, default: false]
+  created_at         timestamptz [not null, default: `now()`]
+  updated_at         timestamptz [not null, default: `now()`]
+
+  Note: 'Onboarding profile captured via UI flow. Feeds LLM personalisation context.'
+}
+
+// -----------------------------------------------------------
+// CONTENT HIERARCHY: Course → Module → Submodule
+// -----------------------------------------------------------
+
+Table courses {
+  id            uuid            [pk, default: `gen_random_uuid()`]
+  title         varchar(255)    [not null]
+  slug          varchar(255)    [unique, not null, note: 'URL-friendly identifier']
+  description   text
+  thumbnail_url varchar(500)    [note: 'Object Storage URL for course thumbnail']
+  category      varchar(100)    [note: 'Primary category, e.g. "System Design"']
+  difficulty    difficulty_level [default: 'beginner']
+  status        content_status  [not null, default: 'draft']
+  sort_order    int             [not null, default: 0, note: 'Display ordering']
+  created_by    uuid            [ref: > users.id, note: 'Admin or content-creator who created it']
+  created_at    timestamptz     [not null, default: `now()`]
+  updated_at    timestamptz     [not null, default: `now()`]
+
+  Note: 'Top-level container. e.g. "System Design", "Algorithms"'
+}
+
+Table course_tags {
+  id         uuid        [pk, default: `gen_random_uuid()`]
+  name       varchar(50) [unique, not null, note: 'e.g. "networking", "databases", "caching"']
+  created_at timestamptz [not null, default: `now()`]
+
+  Note: 'Reusable tags for categorising courses and modules.'
+}
+
+Table course_tag_map {
+  course_id uuid [not null, ref: > courses.id]
+  tag_id    uuid [not null, ref: > course_tags.id]
+
+  indexes {
+    (course_id, tag_id) [pk]
+  }
+
+  Note: 'Many-to-many mapping between courses and tags.'
+}
+
+Table modules {
+  id            uuid            [pk, default: `gen_random_uuid()`]
+  course_id     uuid            [not null, ref: > courses.id]
+  title         varchar(255)    [not null, note: 'e.g. "Caching Mechanisms"']
+  slug          varchar(255)    [not null, note: 'Unique within course']
+  description   text
+  summary_md    text            [note: 'LLM-generated markdown/richtext summary for the module']
+  difficulty    difficulty_level
+  sort_order    int             [not null, default: 0]
+  status        content_status  [not null, default: 'draft']
+  created_at    timestamptz     [not null, default: `now()`]
+  updated_at    timestamptz     [not null, default: `now()`]
+
+  indexes {
+    (course_id, slug) [unique, name: 'uq_module_course_slug']
+  }
+
+  Note: 'Chapter-level grouping. e.g. "Caching Mechanisms" under "System Design".'
+}
+
+Table submodules {
+  id                uuid            [pk, default: `gen_random_uuid()`]
+  course_id         uuid            [not null, ref: > courses.id, note: 'Denormalized for faster API querying']
+  module_id         uuid            [not null, ref: > modules.id]
+  title             varchar(255)    [not null, note: 'e.g. "Read-Through Cache"']
+  slug              varchar(255)    [not null, note: 'Unique within module']
+  description       text
+  summary_md        text            [note: 'LLM-generated markdown/richtext summary for the submodule']
+  difficulty        difficulty_level
+  sort_order        int             [not null, default: 0]
+  status            content_status  [not null, default: 'draft']
+  estimated_minutes int             [note: 'Estimated time to complete in minutes']
+  created_at        timestamptz     [not null, default: `now()`]
+  updated_at        timestamptz     [not null, default: `now()`]
+
+  indexes {
+    (module_id, slug) [unique, name: 'uq_submodule_module_slug']
+  }
+
+  Note: 'Leaf-level lesson. e.g. "Read-Through Cache" under "Caching Mechanisms". Each submodule has its own video + interactive content.'
+}
+
+// -----------------------------------------------------------
+// CONTENT ASSETS & VERSIONING
+// -----------------------------------------------------------
+
+Table content_versions {
+  id                  uuid              [pk, default: `gen_random_uuid()`]
+  submodule_id        uuid              [not null, ref: > submodules.id]
+  version_number      int               [not null, default: 1, note: 'Auto-incrementing per submodule']
+  is_active           boolean           [not null, default: true, note: 'Only one active version per submodule at a time']
+
+  // Video
+  video_url           varchar(500)      [note: 'Object Storage URL for the .mp4 video']
+  video_duration_secs int               [note: 'Duration of the video in seconds']
+
+  // Interactive diagram spec — "Try by Yourself"
+  visualization_spec  jsonb             [note: 'Full VisualizationSpec JSON: nodes, edges, step choreography for React Flow']
+
+  // Challenge mode spec
+  challenge_spec      jsonb             [note: 'Full ChallengeSpec JSON: pre-labeled nodes, valid edges, rules for drag-and-drop assessment']
+
+  // Metadata
+  generated_by        varchar(50)       [note: '"ai_pipeline" or "manual_upload"']
+  generation_job_id   uuid              [ref: > pipeline_jobs.id, note: 'Link to the pipeline job that created this version, if applicable']
+  changelog           text              [note: 'Description of what changed in this version']
+  created_by          uuid              [ref: > users.id, note: 'Admin who published or uploaded']
+  created_at          timestamptz       [not null, default: `now()`]
+
+  indexes {
+    (submodule_id, version_number) [unique, name: 'uq_content_version']
+    (submodule_id, is_active)      [name: 'idx_active_content', note: 'Fast lookup of active version for a submodule']
+  }
+
+  Note: 'Versioned content for each submodule. Stores video URL + JSONB specs. Supports rollback and A/B testing during demo.'
+}
+
+// -----------------------------------------------------------
+// USER PROGRESS TRACKING
+// -----------------------------------------------------------
+
+Table user_progress {
+  id                  uuid        [pk, default: `gen_random_uuid()`]
+  user_id             uuid        [not null, ref: > users.id]
+  course_id           uuid        [not null, ref: > courses.id, note: 'Denormalized for course-level progress rollup']
+  module_id           uuid        [not null, ref: > modules.id, note: 'Denormalized for module-level progress rollup']
+  submodule_id        uuid        [not null, ref: > submodules.id]
+  content_version_id  uuid        [ref: > content_versions.id, note: 'Which version the user interacted with']
+
+  // Video progress
+  video_watch_pct     decimal(5,2) [not null, default: 0, note: 'Percentage of video watched (0.00 - 100.00)']
+  last_video_position int          [default: 0, note: 'Last video timestamp in seconds for resume']
+
+  // Diagram interaction
+  diagram_completed   boolean      [not null, default: false, note: 'Whether the user completed the interactive diagram walkthrough']
+
+  // Challenge
+  best_challenge_score decimal(5,2) [note: 'Best score across all attempts (0.00 - 100.00)']
+  challenge_attempts   int          [not null, default: 0, note: 'Total number of challenge attempts']
+
+  // Time tracking
+  total_time_spent_secs int        [not null, default: 0, note: 'Cumulative time spent on this submodule']
+
+  // Completion
+  is_completed        boolean      [not null, default: false, note: 'Derived: video >= 90% AND (diagram_completed OR best_score >= passing threshold)']
+  completed_at        timestamptz
+
+  created_at          timestamptz  [not null, default: `now()`]
+  updated_at          timestamptz  [not null, default: `now()`]
+
+  indexes {
+    (user_id, submodule_id) [unique, name: 'uq_user_submodule_progress']
+  }
+
+  Note: 'Tracks detailed per-user, per-submodule progress. One row per user-submodule pair.'
+}
+
+Table challenge_attempts {
+  id                  uuid        [pk, default: `gen_random_uuid()`]
+  user_id             uuid        [not null, ref: > users.id]
+  course_id           uuid        [not null, ref: > courses.id, note: 'Denormalized for course-level leaderboard/analytics']
+  submodule_id        uuid        [not null, ref: > submodules.id]
+  content_version_id  uuid        [ref: > content_versions.id]
+
+  score               decimal(5,2) [not null, note: 'Score for this attempt (0.00 - 100.00)']
+  time_taken_secs     int          [not null, note: 'Time taken to complete this attempt']
+  submitted_answer    jsonb        [note: 'Full submitted answer JSON (nodes placed, edges drawn) for review/replay']
+  is_passed           boolean      [not null, default: false]
+
+  attempted_at        timestamptz  [not null, default: `now()`]
+
+  indexes {
+    (user_id, submodule_id) [name: 'idx_user_challenge_attempts']
+  }
+
+  Note: 'Individual challenge attempt records. Allows attempt history, leaderboard aggregates, and answer replay.'
+}
+
+// -----------------------------------------------------------
+// AI PIPELINE & CONTENT GENERATION
+// -----------------------------------------------------------
+
+Table pipeline_jobs {
+  id              uuid              [pk, default: `gen_random_uuid()`]
+  job_type        pipeline_job_type [not null]
+  target_course_id    uuid          [ref: > courses.id, note: 'Target course (if applicable)']
+  target_module_id    uuid          [ref: > modules.id, note: 'Target module (if applicable)']
+  target_submodule_id uuid          [ref: > submodules.id, note: 'Target submodule (if applicable)']
+
+  status          generation_status [not null, default: 'queued']
+  requested_by    uuid              [ref: > users.id, note: 'User or admin who triggered the generation']
+  is_on_demand    boolean           [not null, default: false, note: 'True if triggered by end-user on-demand request']
+  topic_input     text              [note: 'Raw topic/prompt input for the AI pipeline']
+
+  // Pipeline execution details
+  progress_pct    decimal(5,2)      [default: 0, note: 'Pipeline progress percentage']
+  error_message   text              [note: 'Error details if status = failed']
+  retry_count     int               [not null, default: 0]
+  max_retries     int               [not null, default: 3]
+
+  started_at      timestamptz
+  completed_at    timestamptz
+  created_at      timestamptz       [not null, default: `now()`]
+  updated_at      timestamptz       [not null, default: `now()`]
+
+  Note: 'Tracks AI pipeline content generation jobs. Supports both admin-triggered batch generation and user-triggered on-demand generation.'
+}
+
+// -----------------------------------------------------------
+// ADMIN & AUDIT
+// -----------------------------------------------------------
+
+Table admin_audit_log {
+  id          uuid        [pk, default: `gen_random_uuid()`]
+  user_id     uuid        [not null, ref: > users.id, note: 'Admin who performed the action']
+  action      varchar(100) [not null, note: 'e.g. "publish_content", "trigger_pipeline", "update_course"']
+  entity_type varchar(50) [note: 'e.g. "course", "module", "submodule", "content_version", "pipeline_job"']
+  entity_id   uuid        [note: 'ID of the affected entity']
+  details     jsonb       [note: 'Additional context about the action (old values, new values, etc.)']
+  ip_address  varchar(45) [note: 'IPv4 or IPv6']
+  created_at  timestamptz [not null, default: `now()`]
+
+  indexes {
+    (user_id)     [name: 'idx_audit_user']
+    (entity_type) [name: 'idx_audit_entity_type']
+    (created_at)  [name: 'idx_audit_created']
+  }
+
+  Note: 'Lightweight audit log for admin actions. Useful for debugging pipeline issues and tracking content changes.'
+}
+
+// -----------------------------------------------------------
+// REFRESH TOKENS (JWT Auth Support)
+// -----------------------------------------------------------
+
+Table refresh_tokens {
+  id          uuid        [pk, default: `gen_random_uuid()`]
+  user_id     uuid        [not null, ref: > users.id]
+  token_hash  varchar(255) [not null, note: 'Hashed refresh token for secure storage']
+  expires_at  timestamptz [not null]
+  is_revoked  boolean     [not null, default: false]
+  created_at  timestamptz [not null, default: `now()`]
+
+  indexes {
+    (user_id) [name: 'idx_refresh_token_user']
+  }
+
+  Note: 'Stores hashed refresh tokens for JWT rotation. Supports token revocation on logout or security events.'
+}
