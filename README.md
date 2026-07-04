@@ -42,13 +42,13 @@ docs/
 | [`backend/api-spec.md`](./backend/api-spec.md) | API contract reference — request/response shapes, error format, Appendix A (VisualizationSpec) & B (ChallengeSpec) JSON contracts |
 
 **Key sections in the frontend spec:**
-- §2 Route Map — all 18 routes with auth/role guards
-- §4 Page Specifications — 9 pages with wireframes and requirements
-- §7 Data Types — copy-paste-ready TypeScript interfaces
-- §8 API-to-Page Mapping — quick reference table
-- §9 Progress Sync Protocol — debouncing strategy and field semantics
-- §13 File Structure — suggested Next.js App Router layout
-- §14 Implementation Priority — 4-phase plan (Phase 1 needs no backend)
+- Section 2 Route Map—all 18 routes with auth/role guards
+- Section 4 Page Specifications—9 pages with wireframes and requirements
+- Section 7 Data Types—copy-paste-ready TypeScript interfaces
+- Section 8 API-to-Page Mapping—quick reference table
+- Section 9 Progress Sync Protocol—debouncing strategy and field semantics
+- Section 13 File Structure—suggested Next.js App Router layout
+- Section 14 Implementation Priority—4-phase plan (Phase 1 needs no backend)
 
 ### ⚙️ Backend Team
 

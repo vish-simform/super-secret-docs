@@ -19,7 +19,7 @@
 | **Icons** | `lucide-react` | Already a dependency |
 | **Diagrams** | `@xyflow/react` (React Flow) | **To add** — for visualization & challenge canvases |
 | **State** | React Context + `useReducer` | Keep it simple; no external state lib for now |
-| **HTTP Client** | Native `fetch` with thin wrapper | See [§10 API Client](#10-api-client-layer) |
+| **HTTP Client** | Native `fetch` with thin wrapper | See [Section 10 API Client](#10-api-client-layer) |
 
 ### Design System Reference
 
